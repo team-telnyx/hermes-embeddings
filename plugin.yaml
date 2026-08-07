@@ -1,0 +1,12 @@
+name: telnyx-embeddings
+version: 0.1.0
+description: "Telnyx AI text embeddings for Hermes — embed/rank agent tool, CLI verbs, and one-command mem0 OSS memory wiring (OpenAI-compatible endpoint, single TELNYX_API_KEY)."
+author: "Telnyx"
+homepage: "https://github.com/team-telnyx/hermes-embeddings"
+requires_env:
+  - name: TELNYX_API_KEY
+    description: "Telnyx API key (Bearer auth for the AI embeddings endpoint)"
+    url: "https://portal.telnyx.com/#/app/api-keys"
+    password: true
+provides_tools:
+  - telnyx_embeddings
