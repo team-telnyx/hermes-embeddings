@@ -77,15 +77,16 @@ def test_check_requirements_tracks_env(plugin, monkeypatch):
 
 # -- tool: embed ------------------------------------------------------------
 
-def test_embed_writes_jsonl_and_reports(plugin, fake_api, tmp_path):
-    out = tmp_path / "vecs.jsonl"
+def test_embed_writes_jsonl_and_reports(plugin, fake_api):
     result = json.loads(plugin.handle_tool({
         "action": "embed",
         "texts": ["alpha", "beta"],
-        "output_file": str(out),
+        "output_file": "vecs.jsonl",
     }))
     assert result["success"] is True
     assert result["count"] == 2 and result["dims"] == 3
+    out = plugin._output_dir().resolve() / "vecs.jsonl"
+    assert result["output_file"] == str(out)
     rows = [json.loads(l) for l in out.read_text().splitlines()]
     assert [r["text"] for r in rows] == ["alpha", "beta"]
     assert all(len(r["embedding"]) == 3 for r in rows)
