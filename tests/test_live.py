@@ -18,14 +18,14 @@ def test_live_models_include_default(plugin):
     assert plugin.DEFAULT_MODEL in models
 
 
-def test_live_embed_round_trip(plugin, tmp_path):
-    out = tmp_path / "live.jsonl"
+def test_live_embed_round_trip(plugin):
     result = json.loads(plugin.handle_tool({
         "action": "embed",
         "texts": ["hello from the hermes embeddings plugin"],
-        "output_file": str(out),
+        "output_file": "live.jsonl",
     }))
     assert result["success"] is True, result
+    out = plugin._output_dir().resolve() / "live.jsonl"
     assert result["dims"] == plugin.KNOWN_DIMS[plugin.DEFAULT_MODEL]
     row = json.loads(out.read_text().splitlines()[0])
     assert len(row["embedding"]) == result["dims"]

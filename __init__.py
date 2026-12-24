@@ -12,7 +12,8 @@ surfaces Hermes actually provides to plugins:
 
 The module imports nothing from Hermes at load time — ``register(ctx)``
 receives everything it needs, so the plugin also works (and is tested)
-standalone.
+standalone. Inside Hermes it reads the API key from the active profile's
+secret scope and writes files under that profile's home.
 """
 
 from __future__ import annotations
@@ -24,6 +25,7 @@ import stat
 import time
 import urllib.error
 import urllib.request
+import uuid
 from pathlib import Path
 
 __version__ = "0.1.0"
@@ -58,15 +60,34 @@ _TIMEOUT = 60
 # HTTP
 # --------------------------------------------------------------------------
 
+def _secret(name: str) -> str:
+    """Read *name* from the active Hermes profile (environment when standalone)."""
+    try:
+        from agent.secret_scope import get_secret
+    except ImportError:
+        return (os.getenv(name) or "").strip()
+    return (get_secret(name) or "").strip()
+
+
 def _api_key() -> str:
-    key = (os.getenv("TELNYX_API_KEY") or "").strip()
+    key = _secret("TELNYX_API_KEY")
     if not key:
         raise RuntimeError(
             "TELNYX_API_KEY is not set. Create a key at "
-            "https://portal.telnyx.com/#/app/api-keys and add it to "
-            "~/.hermes/.env"
+            "https://portal.telnyx.com/#/app/api-keys and run "
+            "`hermes config set TELNYX_API_KEY <key>`"
         )
     return key
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects, so the Authorization header never leaves the API host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect())
 
 
 def _request(url: str, payload: dict | None = None) -> dict:
@@ -80,7 +101,7 @@ def _request(url: str, payload: dict | None = None) -> dict:
         data=json.dumps(payload).encode() if payload is not None else None,
     )
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT) as resp:
+        with _OPENER.open(req, timeout=_TIMEOUT) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         detail = ""
@@ -90,8 +111,8 @@ def _request(url: str, payload: dict | None = None) -> dict:
             pass
         if exc.code == 401:
             raise RuntimeError(
-                "Telnyx rejected the API key (401). Check TELNYX_API_KEY in "
-                "~/.hermes/.env"
+                "Telnyx rejected the API key (401). Check TELNYX_API_KEY "
+                "for this Hermes profile"
             ) from exc
         raise RuntimeError(f"Telnyx API error {exc.code}: {detail}") from exc
 
@@ -134,9 +155,37 @@ def _cosine(a: list[float], b: list[float]) -> float:
 # --------------------------------------------------------------------------
 
 def _hermes_home() -> Path:
-    """Profile-aware HERMES_HOME without importing Hermes."""
-    env = os.getenv("HERMES_HOME")
-    return Path(env).expanduser() if env else Path.home() / ".hermes"
+    """The active profile's home (``HERMES_HOME`` when standalone)."""
+    try:
+        from hermes_constants import get_hermes_home
+    except ImportError:
+        env = os.getenv("HERMES_HOME")
+        return Path(env).expanduser() if env else Path.home() / ".hermes"
+    return Path(get_hermes_home())
+
+
+def _output_dir() -> Path:
+    return _hermes_home() / "plugin-data" / "telnyx-embeddings"
+
+
+def _output_path(requested: str | None) -> Path:
+    """Resolve an embed output path, keeping it inside the plugin data folder."""
+    name = requested or f"telnyx-embeddings-{int(time.time())}-{uuid.uuid4().hex[:8]}.jsonl"
+    relative = Path(name)
+    if relative.is_absolute() or name.startswith("~") or ".." in relative.parts:
+        raise ValueError(
+            "output_file must be a relative path inside the plugin data folder "
+            "(no absolute paths, '~' or '..')"
+        )
+    base = _output_dir()
+    base.mkdir(parents=True, exist_ok=True)
+    root = base.resolve()
+    path = (root / relative).resolve()  # follows symlinks
+    if path == root or not path.is_relative_to(root):
+        raise ValueError("output_file resolves outside the plugin data folder")
+    if os.path.lexists(root / relative) or path.exists():
+        raise ValueError(f"output_file already exists: {name}")
+    return path
 
 
 # --------------------------------------------------------------------------
@@ -185,8 +234,9 @@ TOOL_SCHEMA = {
             "output_file": {
                 "type": "string",
                 "description": (
-                    "embed: JSONL output path (default: a timestamped file "
-                    "under HERMES_HOME/tmp/)."
+                    "embed: name of a new JSONL file, relative to "
+                    "HERMES_HOME/plugin-data/telnyx-embeddings/ (default: a "
+                    "timestamped name). Existing files are never overwritten."
                 ),
             },
         },
@@ -200,17 +250,11 @@ def _tool_embed(args: dict) -> dict:
     if not texts or not all(isinstance(t, str) and t.strip() for t in texts):
         return {"success": False, "error": "embed requires a non-empty 'texts' array of strings"}
     model = args.get("model") or DEFAULT_MODEL
+    path = _output_path(args.get("output_file"))  # reject before calling the API
     vectors, usage = _embed_batch(texts, model)
 
-    out_path = args.get("output_file")
-    if out_path:
-        path = Path(out_path).expanduser()
-    else:
-        tmp_dir = _hermes_home() / "tmp"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        path = tmp_dir / f"telnyx-embeddings-{int(time.time())}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as fh:
+    with path.open("x", encoding="utf-8") as fh:
         for text, vec in zip(texts, vectors):
             fh.write(json.dumps({"text": text, "embedding": vec}) + "\n")
 
@@ -278,7 +322,7 @@ def handle_tool(args: dict, **_kw) -> str:
 
 
 def check_requirements() -> bool:
-    return bool(os.getenv("TELNYX_API_KEY"))
+    return bool(_secret("TELNYX_API_KEY"))
 
 
 # --------------------------------------------------------------------------
@@ -454,7 +498,7 @@ def cli_handler(args) -> int:
             print(f"embedder:  {emb.get('provider')} @ {url or '(default)'} "
                   f"model={(emb.get('config') or {}).get('model')}")
             print(f"telnyx:    {'yes' if on_telnyx else 'no'}")
-            print(f"key:       {'set' if os.getenv('TELNYX_API_KEY') else 'MISSING'} (TELNYX_API_KEY)")
+            print(f"key:       {'set' if _secret('TELNYX_API_KEY') else 'MISSING'} (TELNYX_API_KEY)")
             return 0 if on_telnyx else 1
 
         print("usage: hermes telnyx-embeddings {models|test|mem0|status}")

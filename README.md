@@ -23,16 +23,17 @@ surface.
 hermes plugins install team-telnyx/hermes-embeddings
 ```
 
-The installer prompts for `TELNYX_API_KEY` (masked) and saves it to
-`~/.hermes/.env`, then asks "Enable now?" — answer yes. Create a key at
+The installer prompts for `TELNYX_API_KEY` (masked) and saves it to the active
+profile's `.env`, then asks "Enable now?". Answer yes. Create a key at
 <https://portal.telnyx.com/#/app/api-keys>.
 
 Manual alternative:
 
 ```bash
 git clone https://github.com/team-telnyx/hermes-embeddings \
-  ~/.hermes/plugins/hermes-embeddings
+  "${HERMES_HOME:-$HOME/.hermes}/plugins/hermes-embeddings"
 hermes plugins enable telnyx-embeddings
+hermes config set TELNYX_API_KEY "KEY..."
 ```
 
 Restart any long-running `hermes gateway` after installing — plugins are
@@ -43,9 +44,11 @@ discovered once per process.
 Once enabled, the model can call `telnyx_embeddings`:
 
 - `{"action": "embed", "texts": [...]}` — embeds (batched transparently),
-  writes `{text, embedding}` JSONL to a file under `$HERMES_HOME/tmp/` (or
-  `output_file`), and returns the path + dims + token usage. Vectors never
-  flood the model context.
+  writes `{text, embedding}` JSONL to a new file under
+  `$HERMES_HOME/plugin-data/telnyx-embeddings/`, and returns the path + dims +
+  token usage. Vectors never flood the model context. `output_file` names the
+  file relative to that folder; absolute paths, `..`, symlinks that leave the
+  folder and existing files are refused.
 - `{"action": "rank", "query": "...", "candidates": [...], "top_k": 5}` —
   returns candidates ordered by cosine similarity, with scores.
 - `{"action": "models"}` — live model catalog with known dimensions.
@@ -68,7 +71,7 @@ it at Telnyx (embedder + extraction LLM) with:
 
 ```bash
 hermes telnyx-embeddings mem0            # preview (key masked)
-hermes telnyx-embeddings mem0 --apply    # write ~/.hermes/mem0.json (0600)
+hermes telnyx-embeddings mem0 --apply    # write $HERMES_HOME/mem0.json (0600)
 hermes memory setup mem0                 # activate the provider if not yet
 ```
 
@@ -85,8 +88,8 @@ Details the writer enforces:
 - Your existing `mem0.json` keys (user id, vector store, …) are preserved;
   only `mode`, `oss.embedder`, and (unless `--no-llm`) `oss.llm` are set.
 - mem0 reads the API key from its component config, so the key is written
-  into `mem0.json` — the file is chmod'd `0600`. The key otherwise stays in
-  `~/.hermes/.env` (`TELNYX_API_KEY`), which the tool and CLI read.
+  into `mem0.json`, and the file is chmod'd `0600`. The tool and CLI read
+  `TELNYX_API_KEY` from the active Hermes profile.
 
 ## Inference (chat) provider
 
